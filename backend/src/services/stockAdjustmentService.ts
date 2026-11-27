@@ -72,10 +72,13 @@ export async function createStockAdjustment(
     input.quantity
   );
 
-  // Execute product lock, stock update, and transaction insert atomically
+  // Execute product lock, stock update, transaction insert, and audit log atomically
   const client = await pool.connect();
+  let beganTransaction = false;
+
   try {
     await client.query('BEGIN');
+    beganTransaction = true;
 
     // Lock the active product row to prevent concurrent race conditions on stock quantity
     const productRes = await client.query<{
@@ -159,30 +162,35 @@ export async function createStockAdjustment(
       ]
     );
 
-    await client.query('COMMIT');
-
     const tx = txRes.rows[0];
     const isLowStock = newQuantity <= Number(product.low_stock_threshold);
 
-    await recordAuditLog({
-      actorUserId,
-      action: 'STOCK_ADJUSTED',
-      entityType: 'STOCK_ADJUSTMENT',
-      entityId: String(tx.id),
-      summary: `${input.adjustmentType} (${quantityDelta >= 0 ? `+${quantityDelta}` : quantityDelta}) for "${product.name}" (${previousQuantity} -> ${newQuantity})`,
-      metadata: {
-        transactionId: tx.id,
-        productId: product.id,
-        sku: product.sku,
-        currency: 'LKR',
-        adjustmentType: input.adjustmentType,
-        quantityDelta,
-        previousQuantity,
-        newQuantity,
-        isLowStock,
-        reason: input.reason,
+    // Record the audit log inside the same transaction so it commits or rolls back atomically
+    await recordAuditLog(
+      {
+        actorUserId,
+        action: 'STOCK_ADJUSTED',
+        entityType: 'STOCK_ADJUSTMENT',
+        entityId: String(tx.id),
+        summary: `${input.adjustmentType} (${quantityDelta >= 0 ? `+${quantityDelta}` : quantityDelta}) for "${product.name}" (${previousQuantity} -> ${newQuantity})`,
+        metadata: {
+          transactionId: tx.id,
+          productId: product.id,
+          sku: product.sku,
+          currency: 'LKR',
+          adjustmentType: input.adjustmentType,
+          quantityDelta,
+          previousQuantity,
+          newQuantity,
+          isLowStock,
+          reason: input.reason,
+        },
       },
-    });
+      client
+    );
+
+    await client.query('COMMIT');
+    beganTransaction = false;
 
     return {
       ...tx,
@@ -193,7 +201,13 @@ export async function createStockAdjustment(
       is_low_stock: isLowStock,
     };
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (beganTransaction) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // Ignore rollback errors if connection already aborted
+      }
+    }
     throw err;
   } finally {
     client.release();
