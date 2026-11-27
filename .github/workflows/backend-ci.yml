@@ -19,9 +19,9 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_USER: stockcore_test
+          POSTGRES_USER: postgres
           POSTGRES_PASSWORD: stockcore_test_password
-          POSTGRES_DB: stockcore_test
+          POSTGRES_DB: task_inventory_test_db
         ports:
           - 5432:5432
         options: >-
@@ -48,7 +48,7 @@ jobs:
       - name: Apply database schema
         env:
           PGPASSWORD: stockcore_test_password
-        run: psql -h localhost -p 5432 -U stockcore_test -d stockcore_test -f database/schema.sql
+        run: psql -h localhost -p 5432 -U postgres -d task_inventory_test_db -f database/schema.sql
 
       - name: Typecheck / build backend
         working-directory: backend
@@ -58,5 +58,9 @@ jobs:
         working-directory: backend
         env:
           NODE_ENV: test
-          DATABASE_URL: postgresql://stockcore_test:stockcore_test_password@localhost:5432/stockcore_test?schema=public
+          TEST_DB_HOST: localhost
+          TEST_DB_PORT: '5432'
+          TEST_DB_NAME: task_inventory_test_db
+          TEST_DB_USER: postgres
+          TEST_DB_PASSWORD: stockcore_test_password
         run: npm test

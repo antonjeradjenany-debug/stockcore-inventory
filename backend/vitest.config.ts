@@ -9,6 +9,7 @@ export default defineConfig({
     maxWorkers: 1,
     testTimeout: 15000,
     hookTimeout: 15000,
+    exclude: ['**/node_modules/**', '**/dist/**'],
     env: {
       NODE_ENV: 'test',
       VITE_CONFIG_NATIVE_IGNORE_WARNING: 'true',
