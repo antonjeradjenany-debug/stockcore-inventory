@@ -47,3 +47,53 @@ StockCore is a full-stack inventory management and stock-control application bui
 cd backend
 npm run build
 npm test
+
+## Project Structure
+
+```text
+.
+├── .github/
+│   └── workflows/
+│       └── backend-ci.yml
+├── backend/
+│   └── src/
+│       ├── config/
+│       │   ├── db.ts
+│       │   └── env.ts
+│       ├── middleware/
+│       │   ├── requestContext.ts
+│       │   └── requestLogger.ts
+│       ├── routes/
+│       │   ├── authRoutes.ts
+│       │   ├── categoryRoutes.ts
+│       │   ├── productRoutes.ts
+│       │   ├── stockAdjustmentRoutes.ts
+│       │   ├── auditLogRoutes.ts
+│       │   ├── reportRoutes.ts
+│       │   ├── inventoryRoutes.ts
+│       │   ├── governanceRoutes.ts
+│       │   ├── notificationRoutes.ts
+│       │   └── profileRoutes.ts
+│       ├── tests/
+│       └── app.ts
+├── frontend/
+│   └── src/
+│       ├── components/
+│       │   ├── AuthPage.tsx
+│       │   ├── DashboardSummaryView.tsx
+│       │   ├── ForgotResetPasswordView.tsx
+│       │   ├── InventoryOperationsView.tsx
+│       │   ├── NotificationBell.tsx
+│       │   ├── ProductsStockView.tsx
+│       │   ├── UserProfileView.tsx
+│       │   └── UsersGovernanceView.tsx
+│       ├── services/
+│       │   ├── authApi.ts
+│       │   └── reportsApi.ts
+│       ├── vite-env.d.ts
+│       └── App.tsx
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── API_AND_RBAC.md
+│   └── TEST_PLAN.md
+└── README.md
