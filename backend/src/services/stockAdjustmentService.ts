@@ -45,14 +45,22 @@ function computeQuantityDelta(
   adjustmentType: AdjustmentType,
   quantity: number
 ): number {
-  const absQty = Math.abs(quantity);
   switch (adjustmentType) {
     case 'INITIAL_STOCK':
     case 'RESTOCK':
-      return absQty;
+      if (quantity <= 0) {
+        throw new StockAdjustmentError(
+          `${adjustmentType} requires a positive quantity`,
+          400
+        );
+      }
+      return quantity;
     case 'SALE_DEDUCTION':
     case 'DAMAGE_LOSS':
-      return -absQty;
+      if (quantity === 0) {
+        throw new StockAdjustmentError('quantity cannot be 0', 400);
+      }
+      return -Math.abs(quantity);
     case 'MANUAL_CORRECTION':
       return quantity;
   }
@@ -72,10 +80,13 @@ export async function createStockAdjustment(
     input.quantity
   );
 
-  // Execute product lock, stock update, and transaction insert atomically
+  // Execute product lock, stock update, transaction insert, and audit log atomically
   const client = await pool.connect();
+  let beganTransaction = false;
+
   try {
     await client.query('BEGIN');
+    beganTransaction = true;
 
     // Lock the active product row to prevent concurrent race conditions on stock quantity
     const productRes = await client.query<{
@@ -116,7 +127,7 @@ export async function createStockAdjustment(
       [newQuantity, actorUserId, product.id]
     );
 
-    // Record the stock movement in the inventory transaction ledger
+    // Record the stock movement in the inventory transaction ledger and verify row creation
     const txRes = await client.query<{
       id: string;
       product_id: string;
@@ -135,9 +146,10 @@ export async function createStockAdjustment(
          previous_quantity,
          new_quantity,
          reason,
-         performed_by
+         performed_by,
+         created_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
        RETURNING
          id,
          product_id,
@@ -159,30 +171,42 @@ export async function createStockAdjustment(
       ]
     );
 
-    await client.query('COMMIT');
-
     const tx = txRes.rows[0];
+    if (!tx || !tx.id) {
+      throw new StockAdjustmentError(
+        'Failed to record inventory transaction history',
+        500
+      );
+    }
+
     const isLowStock = newQuantity <= Number(product.low_stock_threshold);
 
-    await recordAuditLog({
-      actorUserId,
-      action: 'STOCK_ADJUSTED',
-      entityType: 'STOCK_ADJUSTMENT',
-      entityId: String(tx.id),
-      summary: `${input.adjustmentType} (${quantityDelta >= 0 ? `+${quantityDelta}` : quantityDelta}) for "${product.name}" (${previousQuantity} -> ${newQuantity})`,
-      metadata: {
-        transactionId: tx.id,
-        productId: product.id,
-        sku: product.sku,
-        currency: 'LKR',
-        adjustmentType: input.adjustmentType,
-        quantityDelta,
-        previousQuantity,
-        newQuantity,
-        isLowStock,
-        reason: input.reason,
+    // Record the audit log inside the same transaction so it commits or rolls back atomically
+    await recordAuditLog(
+      {
+        actorUserId,
+        action: 'STOCK_ADJUSTED',
+        entityType: 'STOCK_ADJUSTMENT',
+        entityId: String(tx.id),
+        summary: `${input.adjustmentType} (${quantityDelta >= 0 ? `+${quantityDelta}` : quantityDelta}) for "${product.name}" (${previousQuantity} -> ${newQuantity})`,
+        metadata: {
+          transactionId: tx.id,
+          productId: product.id,
+          sku: product.sku,
+          currency: 'LKR',
+          adjustmentType: input.adjustmentType,
+          quantityDelta,
+          previousQuantity,
+          newQuantity,
+          isLowStock,
+          reason: input.reason,
+        },
       },
-    });
+      client
+    );
+
+    await client.query('COMMIT');
+    beganTransaction = false;
 
     return {
       ...tx,
@@ -193,7 +217,13 @@ export async function createStockAdjustment(
       is_low_stock: isLowStock,
     };
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (beganTransaction) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // Ignore rollback errors if connection already aborted
+      }
+    }
     throw err;
   } finally {
     client.release();

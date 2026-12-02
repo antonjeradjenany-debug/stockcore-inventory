@@ -5,9 +5,12 @@ import {
 } from '../validators/productValidator';
 import {
   ProductError,
+  ProductSortField,
+  SortOrder,
+  StockStatusFilter,
   createProduct,
   deleteProduct,
-  getAllProducts,
+  getPaginatedProducts,
   getProductById,
   updateProduct,
 } from '../services/productService';
@@ -19,6 +22,31 @@ import {
 // Regex to validate standard UUID v1–v5 identifiers
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const ALLOWED_STOCK_STATUSES: StockStatusFilter[] = [
+  'in_stock',
+  'low_stock',
+  'out_of_stock',
+];
+
+const ALLOWED_SORT_FIELDS: ProductSortField[] = [
+  'created_at',
+  'name',
+  'sku',
+  'unit_price',
+  'stock_quantity',
+];
+
+const SORT_FIELD_ALIASES: Record<string, ProductSortField> = {
+  created_at: 'created_at',
+  createdat: 'created_at',
+  name: 'name',
+  sku: 'sku',
+  unit_price: 'unit_price',
+  unitprice: 'unit_price',
+  stock_quantity: 'stock_quantity',
+  stockquantity: 'stock_quantity',
+};
 
 /**
  * Validates and normalizes a product UUID route parameter.
@@ -39,7 +67,8 @@ function parseProductId(rawId: string | string[] | undefined): string | null {
 
 /**
  * GET /products
- * Lists products filtered by optional categoryId, search query, and lowStock flag.
+ * Lists products filtered by optional categoryId, search query, stockStatus, lowStock flag,
+ * deterministic sorting, and pagination parameters.
  */
 export async function listProducts(
   req: Request,
@@ -47,12 +76,15 @@ export async function listProducts(
   next: NextFunction
 ): Promise<void> {
   try {
-    // Read raw query parameters for filtering
     const categoryIdRaw = req.query.categoryId;
     const searchRaw = req.query.search;
     const lowStockRaw = req.query.lowStock;
+    const stockStatusRaw = req.query.stockStatus;
+    const pageRaw = req.query.page;
+    const limitRaw = req.query.limit;
+    const sortByRaw = req.query.sortBy;
+    const orderRaw = req.query.order;
 
-    // Validate categoryId as a positive integer if provided
     let categoryId: number | undefined;
     if (typeof categoryIdRaw === 'string' && categoryIdRaw.trim() !== '') {
       const parsedCat = Number(categoryIdRaw);
@@ -65,20 +97,85 @@ export async function listProducts(
       categoryId = parsedCat;
     }
 
-    // Extract optional trimmed search keyword
     const search =
       typeof searchRaw === 'string' && searchRaw.trim() !== ''
         ? searchRaw.trim()
         : undefined;
 
-    // Parse boolean lowStock filter flag
+    let stockStatus: StockStatusFilter | undefined;
+    if (typeof stockStatusRaw === 'string' && stockStatusRaw.trim() !== '') {
+      const normalizedStatus = stockStatusRaw
+        .trim()
+        .toLowerCase() as StockStatusFilter;
+
+      if (!ALLOWED_STOCK_STATUSES.includes(normalizedStatus)) {
+        res.status(400).json({
+          message: `Invalid stockStatus filter. Allowed: ${ALLOWED_STOCK_STATUSES.join(', ')}`,
+        });
+        return;
+      }
+
+      stockStatus = normalizedStatus;
+    }
+
+    let page: number | undefined;
+    if (typeof pageRaw === 'string' && pageRaw.trim() !== '') {
+      const parsedPage = Number(pageRaw);
+      if (!Number.isInteger(parsedPage) || parsedPage <= 0) {
+        res.status(400).json({ message: 'Invalid page parameter' });
+        return;
+      }
+      page = parsedPage;
+    }
+
+    let limit: number | undefined;
+    if (typeof limitRaw === 'string' && limitRaw.trim() !== '') {
+      const parsedLimit = Number(limitRaw);
+      if (!Number.isInteger(parsedLimit) || parsedLimit <= 0 || parsedLimit > 200) {
+        res.status(400).json({ message: 'Invalid limit parameter (must be 1–200)' });
+        return;
+      }
+      limit = parsedLimit;
+    }
+
+    let sortBy: ProductSortField | undefined;
+    if (typeof sortByRaw === 'string' && sortByRaw.trim() !== '') {
+      const mapped = SORT_FIELD_ALIASES[sortByRaw.trim().toLowerCase()];
+      if (!mapped || !ALLOWED_SORT_FIELDS.includes(mapped)) {
+        res.status(400).json({
+          message: `Invalid sortBy field. Allowed: ${ALLOWED_SORT_FIELDS.join(', ')}`,
+        });
+        return;
+      }
+      sortBy = mapped;
+    }
+
+    let order: SortOrder | undefined;
+    if (typeof orderRaw === 'string' && orderRaw.trim() !== '') {
+      const normalizedOrder = orderRaw.trim().toLowerCase();
+      if (normalizedOrder !== 'asc' && normalizedOrder !== 'desc') {
+        res.status(400).json({ message: 'Invalid order parameter. Allowed: asc, desc' });
+        return;
+      }
+      order = normalizedOrder;
+    }
+
     const lowStock =
       typeof lowStockRaw === 'string' &&
       lowStockRaw.toLowerCase() === 'true';
 
-    const products = await getAllProducts({ categoryId, search, lowStock });
+    const { products, pagination } = await getPaginatedProducts({
+      categoryId,
+      search,
+      lowStock,
+      stockStatus,
+      page,
+      limit,
+      sortBy,
+      order,
+    });
 
-    res.status(200).json({ products });
+    res.status(200).json({ products, pagination });
   } catch (err) {
     next(err);
   }
@@ -94,7 +191,6 @@ export async function getProduct(
   next: NextFunction
 ): Promise<void> {
   try {
-    // Validate product ID format
     const id = parseProductId(req.params.id);
     if (!id) {
       res.status(400).json({ message: 'Invalid product ID' });
@@ -124,7 +220,6 @@ export async function create(
   next: NextFunction
 ): Promise<void> {
   try {
-    // Validate incoming product creation data
     const parsed = createProductSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -139,7 +234,6 @@ export async function create(
     const stockQty = Number(product.stock_quantity ?? 0);
     const threshold = Number(product.low_stock_threshold ?? 0);
 
-    // Emit general creation notification and stock-threshold alerts if applicable
     await createNotification({
       type: 'PRODUCT_CREATED',
       title: `New Product: ${product.name}`,
@@ -181,14 +275,12 @@ export async function update(
   next: NextFunction
 ): Promise<void> {
   try {
-    // Validate product ID format
     const id = parseProductId(req.params.id);
     if (!id) {
       res.status(400).json({ message: 'Invalid product ID' });
       return;
     }
 
-    // Validate incoming update fields
     const parsed = updateProductSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -203,7 +295,6 @@ export async function update(
     const stockQty = Number(product.stock_quantity ?? 0);
     const threshold = Number(product.low_stock_threshold ?? 0);
 
-    // Notify active users of product updates and check updated stock thresholds
     await createNotification({
       type: 'PRODUCT_UPDATED',
       title: `Product Updated: ${product.name}`,
@@ -245,7 +336,6 @@ export async function remove(
   next: NextFunction
 ): Promise<void> {
   try {
-    // Validate product ID format
     const id = parseProductId(req.params.id);
     if (!id) {
       res.status(400).json({ message: 'Invalid product ID' });

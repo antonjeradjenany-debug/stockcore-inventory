@@ -1,6 +1,6 @@
 # StockCore — Full-Stack Inventory Management System
 
-StockCore is a full-stack inventory management and stock-control application built with **Node.js**, **Express**, **TypeScript**, and **PostgreSQL** on the backend, paired with **React**, **TypeScript**, **Vite**, and **Tailwind CSS** on the frontend. It supports **Role-Based Access Control (RBAC)** (`SUPER_ADMIN`, `ADMIN`, `STAFF`), **JWT + Google Sign-In** authentication, **Zod** request validation, **LKR** inventory valuation, **Server-Sent Events (SSE)** real-time notifications, and **EmailJS** password recovery.
+StockCore is a full-stack inventory management and stock-control application built with **Node.js**, **Express**, **TypeScript**, and **PostgreSQL** on the backend, paired with **React**, **TypeScript**, **Vite**, and **Tailwind CSS** on the frontend. It supports **Role-Based Access Control (RBAC)** (`SUPER_ADMIN`, `ADMIN`, `STAFF`), **JWT + Google Sign-In** authentication, **Zod** request validation, **LKR** inventory valuation, **Server-Sent Events (SSE)** real-time notifications, **EmailJS** password recovery, **X-Request-ID** request tracking with structured logging, and automated **Vitest + Supertest** integration testing via **GitHub Actions**.
 
 ---
 
@@ -22,6 +22,10 @@ StockCore is a full-stack inventory management and stock-control application bui
   - KPI cards for total inventory value (`LKR`), total stock units, low-stock alerts, and out-of-stock count.
   - Low-stock alerts table, category valuation breakdown, and recent stock movements.
   - `NotificationBell` combining REST API hydration, 30-second polling fallback, and real-time **SSE** (`/api/notifications/stream`) updates with mark-as-read / mark-all-read support.
+- **Observability, Testing & CI:**
+  - Unique `X-Request-ID` generation/echoing on responses and structured request/error logging (`requestContext` and `requestLogger` middleware).
+  - Isolated PostgreSQL test database cleanup/seeding (`cleanAndSeedTestDb()`) with Vitest + Supertest integration test suites (`9` test files, `38` tests).
+  - GitHub Actions CI pipeline running schema setup, TypeScript build, and integration tests on pushes and pull requests.
 
 ---
 
@@ -29,20 +33,36 @@ StockCore is a full-stack inventory management and stock-control application bui
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Backend** | Node.js, Express, TypeScript, PostgreSQL, Zod, JWT, Helmet, CORS, Cookie Parser |
+| **Backend** | Node.js, Express, TypeScript, PostgreSQL, Zod, JWT, Helmet, CORS, Cookie Parser, Vitest, Supertest |
 | **Frontend** | React, TypeScript, Vite, Tailwind CSS, `@emailjs/browser` |
+| **CI/CD** | GitHub Actions, PostgreSQL 16 Service Container |
 
 ---
+
+## Testing & CI
+
+### Running Backend Integration Tests Locally
+
+```bash
+cd backend
+npm run build
+npm test
 
 ## Project Structure
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── backend-ci.yml
 ├── backend/
 │   └── src/
 │       ├── config/
 │       │   ├── db.ts
 │       │   └── env.ts
+│       ├── middleware/
+│       │   ├── requestContext.ts
+│       │   └── requestLogger.ts
 │       ├── routes/
 │       │   ├── authRoutes.ts
 │       │   ├── categoryRoutes.ts
@@ -54,6 +74,7 @@ StockCore is a full-stack inventory management and stock-control application bui
 │       │   ├── governanceRoutes.ts
 │       │   ├── notificationRoutes.ts
 │       │   └── profileRoutes.ts
+│       ├── tests/
 │       └── app.ts
 ├── frontend/
 │   └── src/
@@ -73,5 +94,6 @@ StockCore is a full-stack inventory management and stock-control application bui
 │       └── App.tsx
 ├── docs/
 │   ├── ARCHITECTURE.md
-│   └── API_AND_RBAC.md
+│   ├── API_AND_RBAC.md
+│   └── TEST_PLAN.md
 └── README.md

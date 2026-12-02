@@ -4,6 +4,9 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env';
 import { testDatabaseConnection } from './config/db';
+import { attachRequestId } from './middleware/requestContext';
+import { requestLogger } from './middleware/requestLogger';
+import { logJson } from './utils/logger';
 import authRoutes from './routes/authRoutes';
 import categoryRoutes from './routes/categoryRoutes';
 import productRoutes from './routes/productRoutes';
@@ -15,8 +18,10 @@ import governanceRoutes from './routes/governanceRoutes';
 import notificationRoutes from './routes/notificationRoutes';
 import profileRoutes from './routes/profileRoutes';
 
-// Instantiate the core Express application
 const app = express();
+
+// Attach X-Request-ID early so every response (including 404/500) includes it
+app.use(attachRequestId);
 
 // Apply security headers, credentialed CORS policy, body parsing, and cookie middleware
 app.use(helmet());
@@ -28,11 +33,8 @@ app.use(
 );
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
+app.use(requestLogger);
 
-/**
- * Health check endpoint verifying database connectivity for uptime probes
- * and deployment readiness checks.
- */
 app.get('/api/health', async (_req: Request, res: Response) => {
   try {
     await testDatabaseConnection();
@@ -67,8 +69,12 @@ app.use((_req: Request, res: Response) => {
 });
 
 // Centralized error fallback for unhandled exceptions
-app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-  console.error('Unhandled error:', err);
+app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+  logJson('error', 'unhandled_error', {
+    requestId: req.requestId,
+    message: err instanceof Error ? err.message : 'Unknown error',
+    stack: err instanceof Error ? err.stack : undefined,
+  });
   res.status(500).json({ message: 'Internal server error' });
 });
 

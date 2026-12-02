@@ -79,6 +79,7 @@ export async function recordInventoryTransaction(
   next: NextFunction
 ): Promise<void> {
   const client = await pool.connect();
+  let beganTransaction = false;
 
   try {
     // Extract and normalize request payload fields
@@ -149,6 +150,7 @@ export async function recordInventoryTransaction(
     );
 
     await client.query('BEGIN');
+    beganTransaction = true;
 
     // Lock the active product row to prevent race conditions during stock calculation
     const productRes = await client.query<{
@@ -160,7 +162,7 @@ export async function recordInventoryTransaction(
     }>(
       `SELECT id, name, sku, stock_quantity, low_stock_threshold
        FROM products
-       WHERE id = $1 AND is_deleted = FALSE
+       WHERE id = $1 AND COALESCE(is_deleted, false) = false
        FOR UPDATE`,
       [productId]
     );
@@ -168,6 +170,7 @@ export async function recordInventoryTransaction(
     const product = productRes.rows[0];
     if (!product) {
       await client.query('ROLLBACK');
+      beganTransaction = false;
       res.status(404).json({ message: 'Product not found' });
       return;
     }
@@ -178,6 +181,7 @@ export async function recordInventoryTransaction(
     // Prevent negative stock balances
     if (newQuantity < 0) {
       await client.query('ROLLBACK');
+      beganTransaction = false;
       res.status(400).json({
         message: `Insufficient stock. Current stock is ${previousQuantity}, cannot deduct ${Math.abs(delta)}.`,
       });
@@ -192,7 +196,7 @@ export async function recordInventoryTransaction(
        SET stock_quantity = $1,
            updated_by = $2,
            updated_at = NOW()
-       WHERE id = $3 AND is_deleted = FALSE
+       WHERE id = $3 AND COALESCE(is_deleted, false) = false
        RETURNING
          id,
          name,
@@ -206,7 +210,15 @@ export async function recordInventoryTransaction(
       [newQuantity, actorId, productId]
     );
 
-    // Insert the immutable stock movement record
+    const updatedProduct = updatedProductRes.rows[0];
+    if (!updatedProduct) {
+      await client.query('ROLLBACK');
+      beganTransaction = false;
+      res.status(404).json({ message: 'Product not found' });
+      return;
+    }
+
+    // Insert the immutable stock movement record and verify persistence before commit
     const txRes = await client.query(
       `INSERT INTO inventory_transactions (
          product_id,
@@ -240,7 +252,18 @@ export async function recordInventoryTransaction(
       ]
     );
 
+    const createdTx = txRes.rows[0];
+    if (!createdTx || !createdTx.id) {
+      await client.query('ROLLBACK');
+      beganTransaction = false;
+      res
+        .status(500)
+        .json({ message: 'Failed to record inventory transaction history' });
+      return;
+    }
+
     await client.query('COMMIT');
+    beganTransaction = false;
 
     const signedDelta = delta > 0 ? `+${delta}` : `${delta}`;
     const lowStockThreshold = Number(product.low_stock_threshold ?? 0);
@@ -270,11 +293,17 @@ export async function recordInventoryTransaction(
 
     res.status(201).json({
       message: 'Inventory transaction recorded successfully',
-      product: updatedProductRes.rows[0],
-      transaction: txRes.rows[0],
+      product: updatedProduct,
+      transaction: createdTx,
     });
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (beganTransaction) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // Ignore rollback errors if connection already aborted
+      }
+    }
     next(err);
   } finally {
     client.release();

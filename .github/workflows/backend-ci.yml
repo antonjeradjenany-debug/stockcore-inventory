@@ -1,0 +1,66 @@
+name: Backend CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'feature/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+
+jobs:
+  integration-tests:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: stockcore_test_password
+          POSTGRES_DB: task_inventory_test_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Apply database schema
+        env:
+          PGPASSWORD: stockcore_test_password
+        run: psql -h localhost -p 5432 -U postgres -d task_inventory_test_db -f database/schema.sql
+
+      - name: Typecheck / build backend
+        working-directory: backend
+        run: npm run build
+
+      - name: Run Vitest integration suite
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          TEST_DB_HOST: localhost
+          TEST_DB_PORT: '5432'
+          TEST_DB_NAME: task_inventory_test_db
+          TEST_DB_USER: postgres
+          TEST_DB_PASSWORD: stockcore_test_password
+        run: npm test
