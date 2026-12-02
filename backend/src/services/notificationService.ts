@@ -35,6 +35,7 @@ export interface CreateNotificationInput {
   entityType?: string | null;
   entityId?: string | null;
   dedupeUnread?: boolean;
+  dedupeActiveAlert?: boolean;
 }
 
 // Resolved recipient user record containing ID and optional email address
@@ -117,10 +118,31 @@ async function hasUnreadDuplicate(
   return existing.rows.length > 0;
 }
 
+// Check whether an alert of this type already exists for the recipient and entity
+async function hasExistingAlertForEntity(
+  db: Queryable,
+  recipientUserId: string,
+  type: NotificationType,
+  entityType: string,
+  entityId: string
+): Promise<boolean> {
+  const existing = await db.query(
+    `SELECT 1
+     FROM notifications
+     WHERE recipient_user_id = $1
+       AND type = $2
+       AND entity_type = $3
+       AND entity_id = $4
+     LIMIT 1`,
+    [recipientUserId, type, entityType, entityId]
+  );
+  return existing.rows.length > 0;
+}
+
 /**
  * Persists notifications for resolved active recipients, optionally skipping unread
- * duplicates for the same entity, pushes live updates to connected streams, and
- * dispatches eligible email alerts asynchronously.
+ * duplicates or ongoing alert duplicates for the same entity, pushes live updates to
+ * connected streams, and dispatches eligible email alerts asynchronously.
  */
 export async function createNotification(
   input: CreateNotificationInput,
@@ -130,16 +152,26 @@ export async function createNotification(
   if (recipients.length === 0) return;
 
   for (const recipient of recipients) {
-    // Avoid creating duplicate unread alerts for the same entity when deduplication is requested
-    if (input.dedupeUnread && input.entityType && input.entityId) {
-      const duplicate = await hasUnreadDuplicate(
-        db,
-        recipient.id,
-        input.type,
-        input.entityType,
-        input.entityId
-      );
-      if (duplicate) continue;
+    if (input.entityType && input.entityId) {
+      if (input.dedupeActiveAlert) {
+        const alreadyAlerted = await hasExistingAlertForEntity(
+          db,
+          recipient.id,
+          input.type,
+          input.entityType,
+          input.entityId
+        );
+        if (alreadyAlerted) continue;
+      } else if (input.dedupeUnread) {
+        const duplicate = await hasUnreadDuplicate(
+          db,
+          recipient.id,
+          input.type,
+          input.entityType,
+          input.entityId
+        );
+        if (duplicate) continue;
+      }
     }
 
     const inserted = await db.query(
@@ -167,12 +199,10 @@ export async function createNotification(
 
     const createdRow = inserted.rows[0];
 
-    // Push real-time notification payload to any active SSE connection for this user
     if (createdRow) {
       pushNotificationToUser(recipient.id, createdRow);
     }
 
-    // Trigger outbound email alert without blocking notification creation
     void sendNotificationEmailAlert({
       recipientEmail: recipient.email,
       recipientUserId: recipient.id,
@@ -187,7 +217,8 @@ export async function createNotification(
 
 /**
  * Evaluates a product's updated stock level against its low-stock threshold and emits
- * `OUT_OF_STOCK` or `LOW_STOCK` notifications when stock is depleted or at/below threshold.
+ * `OUT_OF_STOCK` or `LOW_STOCK` notifications when entering a low/depleted state,
+ * while suppressing duplicate alerts while already in that state.
  */
 export async function emitStockLevelNotifications(
   params: {
@@ -209,10 +240,11 @@ export async function emitStockLevelNotifications(
   const prevState =
     typeof params.previousQuantity === 'number'
       ? classifyStockState(params.previousQuantity, params.lowStockThreshold)
-      : 'HEALTHY';
+      : undefined;
 
-  // Bypass unread deduplication when transitioning into a new alert state
-  const enteredNewAlertState = prevState !== nextState;
+  // Do not re-emit if already in the exact same alert state and quantity did not improve into a new state
+  const isNewStateTransition = prevState !== undefined && prevState !== nextState;
+  const shouldDedupeActive = !isNewStateTransition;
 
   if (nextState === 'OUT_OF_STOCK') {
     await createNotification(
@@ -223,14 +255,14 @@ export async function emitStockLevelNotifications(
         recipientScope: 'ALL_ACTIVE',
         entityType: 'PRODUCT',
         entityId: params.productId,
-        dedupeUnread: !enteredNewAlertState,
+        dedupeUnread: true,
+        dedupeActiveAlert: shouldDedupeActive,
       },
       db
     );
     return;
   }
 
-  // Emit low-stock notification when quantity is positive but at or below threshold
   await createNotification(
     {
       type: 'LOW_STOCK',
@@ -239,7 +271,8 @@ export async function emitStockLevelNotifications(
       recipientScope: 'ALL_ACTIVE',
       entityType: 'PRODUCT',
       entityId: params.productId,
-      dedupeUnread: !enteredNewAlertState,
+      dedupeUnread: true,
+      dedupeActiveAlert: shouldDedupeActive,
     },
     db
   );

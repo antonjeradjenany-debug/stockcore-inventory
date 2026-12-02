@@ -101,4 +101,53 @@ describe('Governance Endpoints (/api/governance)', () => {
       });
     expect([200, 204]).toContain(statusRes.status);
   });
+
+  it('INC-10 regression: blocks privilege escalation via profile update and role endpoints for STAFF and ADMIN while enforcing SUPER_ADMIN rules', async () => {
+    const staffProfileAttempt = await request(app)
+      .patch('/api/profile')
+      .set(authHeaders(staff))
+      .send({
+        fullName: 'Staff Self Escalation Attempt',
+        role: 'SUPER_ADMIN',
+        role_id: 1,
+        is_active: false,
+      });
+
+    expect(staffProfileAttempt.status).toBe(200);
+    expect(staffProfileAttempt.headers['x-request-id']).toBeTruthy();
+    expect(staffProfileAttempt.body?.profile?.role).toBe('STAFF');
+
+    const staffRoleAttempt = await request(app)
+      .patch(`/api/governance/users/${staff.id}/role`)
+      .set(authHeaders(staff))
+      .send({ role: 'ADMIN' });
+    expect(staffRoleAttempt.status).toBe(403);
+    expect(staffRoleAttempt.headers['x-request-id']).toBeTruthy();
+
+    const adminRoleAttempt = await request(app)
+      .patch(`/api/governance/users/${staff.id}/role`)
+      .set(authHeaders(admin))
+      .send({ role: 'SUPER_ADMIN' });
+    expect(adminRoleAttempt.status).toBe(403);
+    expect(adminRoleAttempt.headers['x-request-id']).toBeTruthy();
+
+    const promoteToAdmin = await request(app)
+      .patch(`/api/governance/users/${staff.id}/role`)
+      .set(authHeaders(superAdmin))
+      .send({ role: 'ADMIN' });
+    expect([200, 204]).toContain(promoteToAdmin.status);
+    expect(promoteToAdmin.headers['x-request-id']).toBeTruthy();
+
+    const demoteToStaff = await request(app)
+      .patch(`/api/governance/users/${staff.id}/role`)
+      .set(authHeaders(superAdmin))
+      .send({ role: 'STAFF' });
+    expect([200, 204]).toContain(demoteToStaff.status);
+
+    const invalidRoleRes = await request(app)
+      .patch(`/api/governance/users/${staff.id}/role`)
+      .set(authHeaders(superAdmin))
+      .send({ role: 'UNKNOWN_ROLE' });
+    expect([400, 422]).toContain(invalidRoleRes.status);
+  });
 });

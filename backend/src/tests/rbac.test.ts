@@ -116,4 +116,28 @@ describe('Role-Based Access Control (RBAC)', () => {
       .set(authHeaders(superAdmin));
     expect(adminGetRes.status).toBe(200);
   });
+
+  it('INC-03 verification: enforces 403 for STAFF and grants ADMIN/SUPER_ADMIN access on restricted routes', async () => {
+    const staffGovRes = await request(app)
+      .get('/api/governance/users')
+      .set(authHeaders(staff));
+    expect(staffGovRes.status).toBe(403);
+    expect(staffGovRes.headers['x-request-id']).toBeTruthy();
+
+    const staffAuditRes = await request(app)
+      .get('/api/audit-logs')
+      .set(authHeaders(staff));
+    expect(staffAuditRes.status).toBe(403);
+    expect(staffAuditRes.headers['x-request-id']).toBeTruthy();
+
+    const adminAuditRes = await request(app)
+      .get('/api/audit-logs')
+      .set(authHeaders(admin));
+    expect(adminAuditRes.status).toBe(200);
+
+    const superAdminGovRes = await request(app)
+      .get('/api/governance/users')
+      .set(authHeaders(superAdmin));
+    expect(superAdminGovRes.status).toBe(200);
+  });
 });

@@ -58,10 +58,8 @@ export interface DashboardSummary {
  * and the 10 most recent stock movements in parallel for the dashboard summary view.
  */
 export async function getDashboardSummary(): Promise<DashboardSummary> {
-  // Run independent read queries concurrently to minimize total round-trip latency
   const [overviewRes, categoriesCountRes, lowStockRes, categoryBreakdownRes, recentMovementsRes] =
     await Promise.all([
-      // Compute catalog counts, total units, LKR valuation, and stock alert counts for active products
       query<{
         total_products: string;
         total_stock_units: string;
@@ -73,19 +71,21 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
           COUNT(*)::text AS total_products,
           COALESCE(SUM(stock_quantity), 0)::text AS total_stock_units,
           COALESCE(SUM(unit_price * stock_quantity), 0)::numeric(14, 2)::text AS total_inventory_value_lkr,
-          COUNT(*) FILTER (WHERE stock_quantity <= low_stock_threshold)::text AS low_stock_count,
-          COUNT(*) FILTER (WHERE stock_quantity = 0)::text AS out_of_stock_count
+          COUNT(*) FILTER (
+            WHERE stock_quantity > 0 AND stock_quantity <= low_stock_threshold
+          )::text AS low_stock_count,
+          COUNT(*) FILTER (
+            WHERE stock_quantity = 0
+          )::text AS out_of_stock_count
         FROM products
-        WHERE is_deleted = false
+        WHERE COALESCE(is_deleted, false) = false
       `),
 
-      // Count total configured product categories
       query<{ total_categories: string }>(`
         SELECT COUNT(*)::text AS total_categories
         FROM categories
       `),
 
-      // Fetch products at or below their low-stock threshold, ordered by lowest stock first
       query<{
         id: string;
         name: string;
@@ -105,12 +105,11 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
           p.low_stock_threshold
         FROM products p
         LEFT JOIN categories c ON c.id = p.category_id
-        WHERE p.is_deleted = false
+        WHERE COALESCE(p.is_deleted, false) = false
           AND p.stock_quantity <= p.low_stock_threshold
         ORDER BY p.stock_quantity ASC, p.name ASC
       `),
 
-      // Group active products by category to calculate unit counts and LKR inventory value
       query<{
         category_id: number | null;
         category_name: string;
@@ -127,12 +126,11 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
         FROM categories c
         LEFT JOIN products p
           ON p.category_id = c.id
-         AND p.is_deleted = false
+         AND COALESCE(p.is_deleted, false) = false
         GROUP BY c.id, c.name
-        ORDER BY total_value_lkr DESC, c.name ASC
+        ORDER BY COALESCE(SUM(p.unit_price * p.stock_quantity), 0) DESC, c.name ASC
       `),
 
-      // Retrieve the 10 most recent stock transactions with product and performer metadata
       query<{
         id: string;
         product_id: string;
@@ -168,7 +166,6 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
 
   const ov = overviewRes.rows[0];
 
-  // Normalize numeric string aggregates and derive alert status/deficit fields
   return {
     currency: 'LKR',
     overview: {

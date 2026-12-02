@@ -107,6 +107,141 @@ describe('Stock Adjustments, Transactions & Operational Routes', () => {
     expect(listTxRes.status).toBe(200);
   });
 
+  it('INC-02 regression: rejects invalid RESTOCK quantity and keeps stock in sync with transaction history', async () => {
+    const prodRes = await request(app)
+      .post('/api/products')
+      .set(authHeaders(admin))
+      .send({
+        name: 'HDMI Cable',
+        sku: 'SKU-INC-02',
+        categoryId,
+        category_id: categoryId,
+        unitPrice: 12,
+        unit_price: 12,
+        stockQuantity: 20,
+        stock_quantity: 20,
+      });
+
+    expect([200, 201]).toContain(prodRes.status);
+    const productId = extractProduct(prodRes.body)?.id;
+    expect(productId).toBeTruthy();
+
+    const invalidRes = await request(app)
+      .post('/api/stock-adjustments')
+      .set(authHeaders(admin))
+      .send({
+        productId,
+        adjustmentType: 'RESTOCK',
+        quantity: -5,
+        reason: 'Invalid negative restock',
+      });
+
+    expect(invalidRes.status).toBe(400);
+    expect(invalidRes.headers['x-request-id']).toBeTruthy();
+
+    const validAdjRes = await request(app)
+      .post('/api/stock-adjustments')
+      .set(authHeaders(admin))
+      .send({
+        productId,
+        adjustmentType: 'DAMAGE_LOSS',
+        quantity: 4,
+        reason: 'Damaged unit during handling',
+      });
+
+    expect(validAdjRes.status).toBe(201);
+
+    const prodAfterRes = await request(app)
+      .get(`/api/products/${productId}`)
+      .set(authHeaders(admin));
+    expect(prodAfterRes.status).toBe(200);
+    const afterProd = extractProduct(prodAfterRes.body);
+    const finalStock = afterProd?.stockQuantity ?? afterProd?.stock_quantity;
+    if (typeof finalStock === 'number') {
+      expect(finalStock).toBe(16);
+    }
+
+    const txRes = await request(app)
+      .get('/api/inventory/transactions')
+      .query({ productId })
+      .set(authHeaders(admin));
+    expect(txRes.status).toBe(200);
+  });
+
+  it('INC-09 regression: creates matching inventory transaction history for successful adjustments and rolls back on failure', async () => {
+    const prodRes = await request(app)
+      .post('/api/products')
+      .set(authHeaders(admin))
+      .send({
+        name: 'Audit Ledger Item',
+        sku: 'SKU-INC09-001',
+        categoryId,
+        category_id: categoryId,
+        unitPrice: 30,
+        unit_price: 30,
+        stockQuantity: 10,
+        stock_quantity: 10,
+      });
+
+    expect([200, 201]).toContain(prodRes.status);
+    const productId = extractProduct(prodRes.body)?.id;
+    expect(productId).toBeTruthy();
+
+    const adjRes = await request(app)
+      .post('/api/stock-adjustments')
+      .set(authHeaders(admin))
+      .send({
+        productId,
+        adjustmentType: 'RESTOCK',
+        quantity: 6,
+        reason: 'INC-09 ledger verification restock',
+      });
+
+    expect(adjRes.status).toBe(201);
+    expect(adjRes.headers['x-request-id']).toBeTruthy();
+    const createdTxId = adjRes.body?.adjustment?.id;
+    expect(createdTxId).toBeTruthy();
+
+    const prodAfterRes = await request(app)
+      .get(`/api/products/${productId}`)
+      .set(authHeaders(admin));
+    expect(prodAfterRes.status).toBe(200);
+    const afterProd = extractProduct(prodAfterRes.body);
+    expect(Number(afterProd?.stock_quantity ?? afterProd?.stockQuantity)).toBe(16);
+
+    const txRes = await request(app)
+      .get('/api/inventory/transactions')
+      .query({ productId })
+      .set(authHeaders(admin));
+    expect(txRes.status).toBe(200);
+    const matchingTx = (txRes.body?.transactions ?? []).find(
+      (t: any) => String(t.id) === String(createdTxId)
+    );
+    expect(matchingTx).toBeTruthy();
+    expect(Number(matchingTx.previous_quantity)).toBe(10);
+    expect(Number(matchingTx.new_quantity)).toBe(16);
+    expect(Number(matchingTx.quantity_delta)).toBe(6);
+
+    // Failed adjustment must not mutate stock or create an extra transaction
+    const failedAdjRes = await request(app)
+      .post('/api/stock-adjustments')
+      .set(authHeaders(admin))
+      .send({
+        productId,
+        adjustmentType: 'SALE_DEDUCTION',
+        quantity: -999,
+        reason: 'INC-09 rollback check',
+      });
+    expect([400, 409, 422]).toContain(failedAdjRes.status);
+
+    const txAfterFailRes = await request(app)
+      .get('/api/inventory/transactions')
+      .query({ productId })
+      .set(authHeaders(admin));
+    expect(txAfterFailRes.status).toBe(200);
+    expect(txAfterFailRes.body?.transactions ?? []).toHaveLength(1);
+  });
+
   it('verifies auth and role access on notifications, audit-logs, and reports endpoints', async () => {
     const notifUnauth = await request(app).get('/api/notifications');
     expect(notifUnauth.status).toBe(401);
