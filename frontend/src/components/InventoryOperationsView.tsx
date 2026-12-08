@@ -1,45 +1,55 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import type { ProductItem } from './ProductsStockView';
 
-// Inventory transaction record returned by the ledger endpoint
 interface InventoryTransactionItem {
   id: string;
   product_id: string;
   product_name: string;
   product_sku: string;
-  adjustment_type: 'IN' | 'OUT' | 'ADJUSTMENT';
+  adjustment_type: string;
   quantity_delta: number;
   previous_quantity: number;
   new_quantity: number;
   reason: string;
+  performed_by_name?: string | null;
   performed_by_email?: string | null;
   created_at: string;
 }
 
-// Props required to enforce RBAC permissions and handle session expiration
+interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
 interface InventoryOperationsViewProps {
   token: string;
   role: 'SUPER_ADMIN' | 'ADMIN' | 'STAFF';
   onUnauthorized: () => void;
+  onStockUpdated?: () => void;
 }
 
-// Base URL for StockCore backend API requests
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
-/**
- * Operations workspace allowing authorized administrators to execute stock
- * replenishments, deductions, or adjustments and inspect recent ledger entries.
- */
 export function InventoryOperationsView({
   token,
   role,
   onUnauthorized,
+  onStockUpdated,
 }: InventoryOperationsViewProps) {
-  // Restrict stock mutation operations to ADMIN and SUPER_ADMIN roles
   const canOperate = role === 'SUPER_ADMIN' || role === 'ADMIN';
 
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [transactions, setTransactions] = useState<InventoryTransactionItem[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    limit: 10,
+    total: 0,
+    totalPages: 1,
+  });
+
+  // Form state
   const [selectedProductId, setSelectedProductId] = useState('');
   const [adjustmentType, setAdjustmentType] = useState<
     'IN' | 'OUT' | 'ADJUSTMENT'
@@ -47,12 +57,17 @@ export function InventoryOperationsView({
   const [quantity, setQuantity] = useState('10');
   const [reason, setReason] = useState('Bakery batch restock');
 
+  // Ledger query filters
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterType, setFilterType] = useState('');
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [page, setPage] = useState(1);
+
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  // Fetch active products and recent inventory transactions in parallel
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -60,9 +75,20 @@ export function InventoryOperationsView({
     try {
       const headers = { Authorization: `Bearer ${token}` };
 
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: '10',
+        sortBy: 'created_at',
+        sortOrder,
+      });
+      if (searchTerm.trim()) params.set('search', searchTerm.trim());
+      if (filterType) params.set('adjustmentType', filterType);
+
       const [prodRes, txRes] = await Promise.all([
         fetch(`${API_BASE}/api/products`, { headers }),
-        fetch(`${API_BASE}/api/inventory/transactions?limit=20`, { headers }),
+        fetch(`${API_BASE}/api/stock-adjustments?${params.toString()}`, {
+          headers,
+        }),
       ]);
 
       if (prodRes.status === 401 || txRes.status === 401) {
@@ -81,7 +107,6 @@ export function InventoryOperationsView({
         : [];
       setProducts(list);
 
-      // Preserve the current product selection if it still exists; otherwise default to the first item
       if (list.length > 0) {
         setSelectedProductId((prev) =>
           prev && list.some((item) => item.id === prev) ? prev : list[0].id
@@ -90,25 +115,29 @@ export function InventoryOperationsView({
 
       if (txRes.ok) {
         const txData = await txRes.json();
-        setTransactions(
-          Array.isArray(txData.transactions) ? txData.transactions : []
-        );
+        const rows = Array.isArray(txData.adjustments)
+          ? txData.adjustments
+          : Array.isArray(txData.transactions)
+            ? txData.transactions
+            : [];
+        setTransactions(rows);
+        if (txData.pagination) {
+          setPagination(txData.pagination);
+        }
       }
     } catch {
       setError('Unable to reach server while loading inventory operations.');
     } finally {
       setLoading(false);
     }
-  }, [token, onUnauthorized]);
+  }, [token, page, searchTerm, filterType, sortOrder, onUnauthorized]);
 
-  // Load catalog and transaction history on mount and when dependencies change
   useEffect(() => {
     loadData();
   }, [loadData]);
 
   const selectedProduct = products.find((p) => p.id === selectedProductId);
 
-  // Submit a new stock movement transaction and refresh ledger state
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canOperate) return;
@@ -118,7 +147,7 @@ export function InventoryOperationsView({
     setNotice('');
 
     try {
-      const res = await fetch(`${API_BASE}/api/inventory/transactions`, {
+      const res = await fetch(`${API_BASE}/api/stock-adjustments`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -144,7 +173,9 @@ export function InventoryOperationsView({
       }
 
       setNotice(data.message || 'Stock updated successfully.');
+      setPage(1);
       await loadData();
+      onStockUpdated?.();
     } catch {
       setError('Network error while recording inventory transaction.');
     } finally {
@@ -152,7 +183,6 @@ export function InventoryOperationsView({
     }
   };
 
-  // Render a permission notice for users without operational privileges
   if (!canOperate) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
@@ -172,11 +202,10 @@ export function InventoryOperationsView({
           Inventory Operations
         </h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Record stock arrivals (IN), deductions/wastage (OUT), or adjustments and view recent inventory transactions.
+          Record stock arrivals (IN), deductions/wastage (OUT), or physical count adjustments and inspect transaction history.
         </p>
       </div>
 
-      {/* Error and confirmation feedback banners */}
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
           {error}
@@ -193,7 +222,7 @@ export function InventoryOperationsView({
         {/* Stock adjustment execution form */}
         <form
           onSubmit={handleSubmit}
-          className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 text-xs"
+          className="bg-white border border-slate-200/90 rounded-xl p-5 space-y-4 text-xs self-start"
         >
           <h3 className="text-sm font-semibold text-slate-900">
             Execute Stock Operation
@@ -239,20 +268,22 @@ export function InventoryOperationsView({
             >
               <option value="IN">IN — Stock Replenishment (+)</option>
               <option value="OUT">OUT — Stock Deduction / Spoilage (-)</option>
-              <option value="ADJUSTMENT">ADJUSTMENT — Signed Delta (+ / -)</option>
+              <option value="ADJUSTMENT">
+                ADJUSTMENT — Set Physical Stock Count
+              </option>
             </select>
           </div>
 
           <div>
             <label className="block font-medium text-slate-700 mb-1">
               {adjustmentType === 'ADJUSTMENT'
-                ? 'Signed Quantity Delta (e.g. +15 or -5)'
+                ? 'New Physical Stock Quantity'
                 : 'Quantity'}
             </label>
             <input
               type="number"
               step="1"
-              min={adjustmentType === 'ADJUSTMENT' ? undefined : 1}
+              min={1}
               required
               value={quantity}
               onChange={(e) => setQuantity(e.target.value)}
@@ -266,6 +297,8 @@ export function InventoryOperationsView({
             </label>
             <input
               type="text"
+              required
+              minLength={3}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="e.g. Morning bakery batch, damaged item..."
@@ -282,19 +315,57 @@ export function InventoryOperationsView({
           </button>
         </form>
 
-        {/* Recent stock movement history table */}
+        {/* Recent stock movement history table with search, filters, and pagination */}
         <div className="lg:col-span-2 bg-white border border-slate-200/90 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Recent Inventory Transactions
-            </h3>
-            <button
-              type="button"
-              onClick={loadData}
-              className="text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
-            >
-              Refresh
-            </button>
+          <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Inventory Transaction History ({pagination.total})
+              </h3>
+              <button
+                type="button"
+                onClick={loadData}
+                className="text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Refresh
+              </button>
+            </div>
+
+            {/* Search, Type Filter & Sort controls */}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search product, SKU, reason, user..."
+                className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border border-slate-300 text-slate-900"
+              />
+              <select
+                value={filterType}
+                onChange={(e) => {
+                  setFilterType(e.target.value);
+                  setPage(1);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+              >
+                <option value="">All Types</option>
+                <option value="IN">IN</option>
+                <option value="OUT">OUT</option>
+                <option value="ADJUSTMENT">ADJUSTMENT</option>
+              </select>
+              <button
+                type="button"
+                onClick={() =>
+                  setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                }
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Date: {sortOrder === 'desc' ? 'Newest' : 'Oldest'}
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -304,8 +375,8 @@ export function InventoryOperationsView({
                   <th className="py-3 px-4">Product</th>
                   <th className="py-3 px-4">Type</th>
                   <th className="py-3 px-4">Delta</th>
-                  <th className="py-3 px-4">Stock Transition</th>
-                  <th className="py-3 px-4">Reason</th>
+                  <th className="py-3 px-4">Transition</th>
+                  <th className="py-3 px-4">Reason &amp; Actor</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -324,7 +395,7 @@ export function InventoryOperationsView({
                       colSpan={5}
                       className="py-8 px-4 text-center text-slate-500"
                     >
-                      No inventory transactions recorded yet.
+                      No inventory transactions match the current filter.
                     </td>
                   </tr>
                 ) : (
@@ -358,12 +429,46 @@ export function InventoryOperationsView({
                         {tx.previous_quantity} →{' '}
                         <strong>{tx.new_quantity}</strong>
                       </td>
-                      <td className="py-3 px-4 text-slate-600">{tx.reason}</td>
+                      <td className="py-3 px-4 text-slate-600">
+                        <div>{tx.reason}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {tx.performed_by_name || tx.performed_by_email || 'System'} •{' '}
+                          {new Date(tx.created_at).toLocaleString()}
+                        </div>
+                      </td>
                     </tr>
                   ))
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Pagination footer */}
+          <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+            <span>
+              Page <strong>{pagination.page}</strong> of{' '}
+              <strong>{pagination.totalPages}</strong>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={pagination.page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1 rounded border border-slate-300 bg-white disabled:opacity-50 cursor-pointer"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={pagination.page >= pagination.totalPages || loading}
+                onClick={() =>
+                  setPage((p) => Math.min(pagination.totalPages, p + 1))
+                }
+                className="px-3 py-1 rounded border border-slate-300 bg-white disabled:opacity-50 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -37,6 +37,16 @@ export interface CreateNotificationInput {
   dedupeUnread?: boolean;
 }
 
+// Parameters required to synchronize stock-level alerts for a product
+export interface SyncStockNotificationsParams {
+  productId: string;
+  productName: string;
+  sku: string;
+  previousQuantity?: number;
+  newQuantity: number;
+  lowStockThreshold: number;
+}
+
 // Resolved recipient user record containing ID and optional email address
 interface RecipientUser {
   id: string;
@@ -117,6 +127,26 @@ async function hasUnreadDuplicate(
   return existing.rows.length > 0;
 }
 
+// Mark unread stock alerts of the specified types as read when stock recovers or transitions
+async function resolveStockAlerts(
+  productId: string,
+  alertTypes: Array<'LOW_STOCK' | 'OUT_OF_STOCK'>,
+  db: Queryable
+): Promise<void> {
+  if (alertTypes.length === 0) return;
+
+  await db.query(
+    `UPDATE notifications
+     SET is_read = TRUE,
+         read_at = COALESCE(read_at, NOW())
+     WHERE entity_type = 'PRODUCT'
+       AND entity_id = $1
+       AND type = ANY($2::text[])
+       AND is_read = FALSE`,
+    [productId, alertTypes]
+  );
+}
+
 /**
  * Persists notifications for resolved active recipients, optionally skipping unread
  * duplicates for the same entity, pushes live updates to connected streams, and
@@ -186,25 +216,29 @@ export async function createNotification(
 }
 
 /**
- * Evaluates a product's updated stock level against its low-stock threshold and emits
- * `OUT_OF_STOCK` or `LOW_STOCK` notifications when stock is depleted or at/below threshold.
+ * Synchronizes `LOW_STOCK` and `OUT_OF_STOCK` notifications across stock state
+ * transitions: resolves unread alerts when stock returns above threshold,
+ * clears stale opposite alerts on state transitions, and creates/deduplicates
+ * active alerts when stock is low or depleted.
  */
-export async function emitStockLevelNotifications(
-  params: {
-    productId: string;
-    productName: string;
-    sku: string;
-    previousQuantity?: number;
-    newQuantity: number;
-    lowStockThreshold: number;
-  },
+export async function syncStockNotifications(
+  params: SyncStockNotificationsParams,
   db: Queryable = pool
 ): Promise<void> {
   const nextState = classifyStockState(
     params.newQuantity,
     params.lowStockThreshold
   );
-  if (nextState === 'HEALTHY') return;
+
+  // Stock restored above threshold: resolve any open low/out-of-stock alerts
+  if (nextState === 'HEALTHY') {
+    await resolveStockAlerts(
+      params.productId,
+      ['LOW_STOCK', 'OUT_OF_STOCK'],
+      db
+    );
+    return;
+  }
 
   const prevState =
     typeof params.previousQuantity === 'number'
@@ -215,6 +249,10 @@ export async function emitStockLevelNotifications(
   const enteredNewAlertState = prevState !== nextState;
 
   if (nextState === 'OUT_OF_STOCK') {
+    if (prevState === 'LOW_STOCK') {
+      await resolveStockAlerts(params.productId, ['LOW_STOCK'], db);
+    }
+
     await createNotification(
       {
         type: 'OUT_OF_STOCK',
@@ -230,7 +268,11 @@ export async function emitStockLevelNotifications(
     return;
   }
 
-  // Emit low-stock notification when quantity is positive but at or below threshold
+  // Stock is positive but at or below low-stock threshold
+  if (prevState === 'OUT_OF_STOCK') {
+    await resolveStockAlerts(params.productId, ['OUT_OF_STOCK'], db);
+  }
+
   await createNotification(
     {
       type: 'LOW_STOCK',
@@ -243,4 +285,14 @@ export async function emitStockLevelNotifications(
     },
     db
   );
+}
+
+/**
+ * Backward-compatible alias for `syncStockNotifications`.
+ */
+export async function emitStockLevelNotifications(
+  params: SyncStockNotificationsParams,
+  db: Queryable = pool
+): Promise<void> {
+  return syncStockNotifications(params, db);
 }
