@@ -11,6 +11,6 @@ router.use(authenticate);
 
 // Allow stock adjustment read and create access across all RBAC roles
 router.get('/', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'STAFF'), index);
-router.post('/', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'STAFF'), create);
+router.post('/', authorizeRoles('SUPER_ADMIN', 'ADMIN', ), create);
 
 export default router;
