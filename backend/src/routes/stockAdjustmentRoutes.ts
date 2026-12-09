@@ -9,8 +9,8 @@ const router = Router();
 // Require a valid authenticated user for all stock adjustment routes
 router.use(authenticate);
 
-// Allow stock adjustment read and create access across all RBAC roles
+// Allow all RBAC roles to view stock adjustment history, but restrict creation to admins
 router.get('/', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'STAFF'), index);
-router.post('/', authorizeRoles('SUPER_ADMIN', 'ADMIN', ), create);
+router.post('/', authorizeRoles('SUPER_ADMIN', 'ADMIN'), create);
 
 export default router;
