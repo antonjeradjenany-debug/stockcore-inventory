@@ -57,6 +57,9 @@ export function InventoryOperationsView({
   const [quantity, setQuantity] = useState('10');
   const [reason, setReason] = useState('Bakery batch restock');
 
+  // Confirmation prompt state
+  const [pendingConfirm, setPendingConfirm] = useState(false);
+
   // Ledger query filters
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('');
@@ -138,10 +141,31 @@ export function InventoryOperationsView({
 
   const selectedProduct = products.find((p) => p.id === selectedProductId);
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const validateForm = (): string | null => {
+    const qty = Number(quantity);
+    if (!selectedProductId) {
+      return 'Please select a product.';
+    }
+    if (!Number.isInteger(qty) || qty < 1) {
+      return 'Quantity must be a whole number of at least 1.';
+    }
+    if (reason.trim().length < 3) {
+      return 'Reason must be at least 3 characters long.';
+    }
+    if (
+      adjustmentType === 'OUT' &&
+      selectedProduct &&
+      qty > selectedProduct.stock_quantity
+    ) {
+      return `Insufficient stock. Current stock is ${selectedProduct.stock_quantity}.`;
+    }
+    return null;
+  };
+
+  const executeStockAdjustment = async () => {
     if (!canOperate) return;
 
+    setPendingConfirm(false);
     setSubmitting(true);
     setError('');
     setNotice('');
@@ -157,7 +181,7 @@ export function InventoryOperationsView({
           productId: selectedProductId,
           adjustmentType,
           quantity: Number(quantity),
-          reason: reason.trim() || 'Inventory stock adjustment',
+          reason: reason.trim(),
         }),
       });
 
@@ -181,6 +205,22 @@ export function InventoryOperationsView({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!canOperate) return;
+
+    setError('');
+    setNotice('');
+
+    const validationError = validateForm();
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    setPendingConfirm(true);
   };
 
   if (!canOperate) {
@@ -234,8 +274,11 @@ export function InventoryOperationsView({
             </label>
             <select
               value={selectedProductId}
-              onChange={(e) => setSelectedProductId(e.target.value)}
-              disabled={loading || products.length === 0}
+              onChange={(e) => {
+                setSelectedProductId(e.target.value);
+                setPendingConfirm(false);
+              }}
+              disabled={loading || submitting || products.length === 0}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
             >
               {products.map((p) => (
@@ -259,11 +302,13 @@ export function InventoryOperationsView({
             </label>
             <select
               value={adjustmentType}
-              onChange={(e) =>
+              onChange={(e) => {
                 setAdjustmentType(
                   e.target.value as 'IN' | 'OUT' | 'ADJUSTMENT'
-                )
-              }
+                );
+                setPendingConfirm(false);
+              }}
+              disabled={submitting}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900"
             >
               <option value="IN">IN — Stock Replenishment (+)</option>
@@ -286,7 +331,11 @@ export function InventoryOperationsView({
               min={1}
               required
               value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
+              onChange={(e) => {
+                setQuantity(e.target.value);
+                setPendingConfirm(false);
+              }}
+              disabled={submitting}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
             />
           </div>
@@ -300,19 +349,57 @@ export function InventoryOperationsView({
               required
               minLength={3}
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                setPendingConfirm(false);
+              }}
+              disabled={submitting}
               placeholder="e.g. Morning bakery batch, damaged item..."
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-900"
             />
           </div>
 
-          <button
-            type="submit"
-            disabled={submitting || loading || !selectedProductId}
-            className="w-full py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800 disabled:opacity-60 transition cursor-pointer"
-          >
-            {submitting ? 'Applying...' : 'Submit Operation'}
-          </button>
+          {pendingConfirm ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2.5 text-amber-950">
+              <p className="font-semibold text-xs">
+                Confirm {adjustmentType} operation?
+              </p>
+              <p className="text-[11px] text-amber-900 leading-relaxed">
+                Product: <strong>{selectedProduct?.name || 'Selected item'}</strong>
+                <br />
+                Type: <strong>{adjustmentType}</strong> | Quantity:{' '}
+                <strong>{Number(quantity)}</strong>
+                <br />
+                Reason: <strong>{reason.trim()}</strong>
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={executeStockAdjustment}
+                  className="flex-1 py-1.5 px-3 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800 disabled:opacity-60 transition cursor-pointer"
+                >
+                  {submitting ? 'Applying...' : 'Confirm & Apply'}
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setPendingConfirm(false)}
+                  className="py-1.5 px-3 rounded-lg border border-amber-300 bg-white text-amber-900 font-medium hover:bg-amber-100/60 disabled:opacity-60 transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="submit"
+              disabled={submitting || loading || !selectedProductId}
+              className="w-full py-2 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800 disabled:opacity-60 transition cursor-pointer"
+            >
+              {submitting ? 'Applying...' : 'Submit Operation'}
+            </button>
+          )}
         </form>
 
         {/* Recent stock movement history table with search, filters, and pagination */}
