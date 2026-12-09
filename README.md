@@ -14,7 +14,7 @@ StockCore is a full-stack inventory management and stock-control application bui
 - **Role-Based Access Control (RBAC):**
   - `SUPER_ADMIN`: Full access across overview, catalog CRUD (including delete), inventory operations, user management, role changes, account activation/deactivation, and audit logs.
   - `ADMIN`: Access to overview, product catalog search/filter/create/edit, and inventory stock operations (`IN`, `OUT`, `ADJUSTMENT`).
-  - `STAFF`: Read/filter access to dashboard summary and product catalog with low-stock visibility.
+  - `STAFF`: Read/filter access to dashboard summary, product catalog (with low-stock visibility), and stock adjustment history (read-only; stock adjustment creation is restricted to `SUPER_ADMIN` and `ADMIN`).
 - **Product Catalog & Stock Operations:**
   - Search by product name or SKU, filter by category, and toggle **Low stock only**.
   - Transactional stock adjustments (`IN`, `OUT`, `ADJUSTMENT`) with previous/new stock transition tracking and reason logging.
@@ -73,5 +73,6 @@ StockCore is a full-stack inventory management and stock-control application bui
 │       └── App.tsx
 ├── docs/
 │   ├── ARCHITECTURE.md
-│   └── API_AND_RBAC.md
+│   ├── API_AND_RBAC.md
+│   └── TEST_PLAN.md
 └── README.md
