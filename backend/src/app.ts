@@ -14,7 +14,8 @@ import inventoryRoutes from './routes/inventoryRoutes';
 import governanceRoutes from './routes/governanceRoutes';
 import notificationRoutes from './routes/notificationRoutes';
 import profileRoutes from './routes/profileRoutes';
-
+import supplierRoutes from './routes/supplierRoutes';
+import purchaseOrderRoutes from './routes/purchaseOrderRoutes';
 // Instantiate the core Express application
 const app = express();
 
@@ -60,7 +61,8 @@ app.use('/api/inventory', inventoryRoutes);
 app.use('/api/governance', governanceRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/profile', profileRoutes);
-
+app.use('/api/suppliers', supplierRoutes);
+app.use('/api/purchase-orders', purchaseOrderRoutes);
 // Catch-all 404 handler for unmatched routes
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ message: 'Route not found' });

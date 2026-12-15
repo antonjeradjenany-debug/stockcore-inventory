@@ -1,3 +1,4 @@
+import { PoolClient } from 'pg';
 import { pool, query } from '../config/db';
 import { recordAuditLog } from '../utils/audit';
 import { syncStockNotifications } from './notificationService';
@@ -49,6 +50,15 @@ export interface PaginatedStockAdjustments {
   };
 }
 
+export interface StockNotificationPayload {
+  productId: string;
+  productName: string;
+  sku: string;
+  previousQuantity: number;
+  newQuantity: number;
+  lowStockThreshold: number;
+}
+
 export class StockAdjustmentError extends Error {
   statusCode: number;
 
@@ -96,128 +106,96 @@ function computeNextQuantity(
   }
 }
 
-export async function createStockAdjustment(
+async function applyStockAdjustmentInTx(
+  client: PoolClient,
   input: CreateStockAdjustmentInput,
   actorUserId: string
-): Promise<StockAdjustmentRecord> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
+): Promise<{
+  record: StockAdjustmentRecord;
+  notificationPayload: StockNotificationPayload;
+}> {
+  const productRes = await client.query<{
+    id: string;
+    name: string;
+    sku: string;
+    stock_quantity: number;
+    low_stock_threshold: number;
+  }>(
+    `SELECT id, name, sku, stock_quantity, low_stock_threshold
+     FROM products
+     WHERE id = $1 AND COALESCE(is_deleted, false) = false
+     FOR UPDATE`,
+    [input.productId]
+  );
 
-    const productRes = await client.query<{
-      id: string;
-      name: string;
-      sku: string;
-      stock_quantity: number;
-      low_stock_threshold: number;
-    }>(
-      `SELECT id, name, sku, stock_quantity, low_stock_threshold
-       FROM products
-       WHERE id = $1 AND COALESCE(is_deleted, false) = false
-       FOR UPDATE`,
-      [input.productId]
-    );
+  const product = productRes.rows[0];
+  if (!product) {
+    throw new StockAdjustmentError('Product not found', 404);
+  }
 
-    const product = productRes.rows[0];
-    if (!product) {
-      throw new StockAdjustmentError('Product not found', 404);
-    }
+  const previousQuantity = Number(product.stock_quantity);
+  const threshold = Number(product.low_stock_threshold);
+  const { newQuantity, quantityDelta } = computeNextQuantity(
+    input.adjustmentType,
+    previousQuantity,
+    input.quantity
+  );
 
-    const previousQuantity = Number(product.stock_quantity);
-    const threshold = Number(product.low_stock_threshold);
-    const { newQuantity, quantityDelta } = computeNextQuantity(
+  await client.query(
+    `UPDATE products
+     SET stock_quantity = $1, updated_by = $2, updated_at = NOW()
+     WHERE id = $3`,
+    [newQuantity, actorUserId, product.id]
+  );
+
+  const txRes = await client.query<{
+    id: string;
+    product_id: string;
+    adjustment_type: AdjustmentType;
+    quantity_delta: number;
+    previous_quantity: number;
+    new_quantity: number;
+    reason: string;
+    performed_by: string;
+    created_at: string;
+  }>(
+    `INSERT INTO inventory_transactions (
+       product_id,
+       adjustment_type,
+       quantity_delta,
+       previous_quantity,
+       new_quantity,
+       reason,
+       performed_by
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING
+       id,
+       product_id,
+       adjustment_type,
+       quantity_delta,
+       previous_quantity,
+       new_quantity,
+       reason,
+       performed_by,
+       created_at`,
+    [
+      product.id,
       input.adjustmentType,
-      previousQuantity,
-      input.quantity
-    );
-
-    await client.query(
-      `UPDATE products
-       SET stock_quantity = $1, updated_by = $2, updated_at = NOW()
-       WHERE id = $3`,
-      [newQuantity, actorUserId, product.id]
-    );
-
-    const txRes = await client.query<{
-      id: string;
-      product_id: string;
-      adjustment_type: AdjustmentType;
-      quantity_delta: number;
-      previous_quantity: number;
-      new_quantity: number;
-      reason: string;
-      performed_by: string;
-      created_at: string;
-    }>(
-      `INSERT INTO inventory_transactions (
-         product_id,
-         adjustment_type,
-         quantity_delta,
-         previous_quantity,
-         new_quantity,
-         reason,
-         performed_by
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING
-         id,
-         product_id,
-         adjustment_type,
-         quantity_delta,
-         previous_quantity,
-         new_quantity,
-         reason,
-         performed_by,
-         created_at`,
-      [
-        product.id,
-        input.adjustmentType,
-        quantityDelta,
-        previousQuantity,
-        newQuantity,
-        input.reason,
-        actorUserId,
-      ]
-    );
-
-    await client.query('COMMIT');
-
-    const tx = txRes.rows[0];
-    const isOutOfStock = newQuantity === 0;
-    const isLowStock = newQuantity <= threshold;
-
-    // Synchronize low-stock / out-of-stock alerts after transaction commits
-    await syncStockNotifications({
-      productId: product.id,
-      productName: product.name,
-      sku: product.sku,
+      quantityDelta,
       previousQuantity,
       newQuantity,
-      lowStockThreshold: threshold,
-    });
-
-    await recordAuditLog({
+      input.reason,
       actorUserId,
-      action: 'STOCK_ADJUSTED',
-      entityType: 'STOCK_ADJUSTMENT',
-      entityId: String(tx.id),
-      summary: `${input.adjustmentType} (${quantityDelta >= 0 ? `+${quantityDelta}` : quantityDelta}) for "${product.name}" (${previousQuantity} -> ${newQuantity})`,
-      metadata: {
-        transactionId: tx.id,
-        productId: product.id,
-        sku: product.sku,
-        currency: 'LKR',
-        adjustmentType: input.adjustmentType,
-        quantityDelta,
-        previousQuantity,
-        newQuantity,
-        isLowStock,
-        isOutOfStock,
-        reason: input.reason,
-      },
-    });
+    ]
+  );
 
-    return {
+  const tx = txRes.rows[0];
+  const isOutOfStock = newQuantity === 0;
+  const isLowStock = newQuantity <= threshold;
+
+  return {
+    record: {
       ...tx,
       product_name: product.name,
       product_sku: product.sku,
@@ -225,7 +203,78 @@ export async function createStockAdjustment(
       low_stock_threshold: threshold,
       is_low_stock: isLowStock,
       is_out_of_stock: isOutOfStock,
-    };
+    },
+    notificationPayload: {
+      productId: product.id,
+      productName: product.name,
+      sku: product.sku,
+      previousQuantity,
+      newQuantity,
+      lowStockThreshold: threshold,
+    },
+  };
+}
+
+/**
+ * Executes a stock adjustment inside an existing PostgreSQL transaction client.
+ * Intended for callers like Goods Receiving so PO item updates and Stock IN
+ * commit or roll back atomically together.
+ */
+export async function createStockAdjustmentWithClient(
+  client: PoolClient,
+  input: CreateStockAdjustmentInput,
+  actorUserId: string
+): Promise<{
+  adjustment: StockAdjustmentRecord;
+  notificationPayload: StockNotificationPayload;
+}> {
+  const { record, notificationPayload } = await applyStockAdjustmentInTx(
+    client,
+    input,
+    actorUserId
+  );
+  return { adjustment: record, notificationPayload };
+}
+
+export async function createStockAdjustment(
+  input: CreateStockAdjustmentInput,
+  actorUserId: string
+): Promise<StockAdjustmentRecord> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { record, notificationPayload } = await applyStockAdjustmentInTx(
+      client,
+      input,
+      actorUserId
+    );
+    await client.query('COMMIT');
+
+    // Synchronize low-stock / out-of-stock alerts after transaction commits
+    await syncStockNotifications(notificationPayload);
+
+    await recordAuditLog({
+      actorUserId,
+      action: 'STOCK_ADJUSTED',
+      entityType: 'STOCK_ADJUSTMENT',
+      entityId: String(record.id),
+      summary: `${input.adjustmentType} (${record.quantity_delta >= 0 ? `+${record.quantity_delta}` : record.quantity_delta}) for "${record.product_name}" (${record.previous_quantity} -> ${record.new_quantity})`,
+      metadata: {
+        transactionId: record.id,
+        productId: record.product_id,
+        sku: record.product_sku,
+        currency: 'LKR',
+        adjustmentType: input.adjustmentType,
+        quantityDelta: record.quantity_delta,
+        previousQuantity: record.previous_quantity,
+        newQuantity: record.new_quantity,
+        isLowStock: record.is_low_stock,
+        isOutOfStock: record.is_out_of_stock,
+        reason: input.reason,
+      },
+    });
+
+    return record;
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;

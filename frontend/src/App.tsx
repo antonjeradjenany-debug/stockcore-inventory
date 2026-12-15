@@ -3,6 +3,7 @@ import { AuthPage } from './components/AuthPage';
 import { DashboardSummaryView } from './components/DashboardSummaryView';
 import { InventoryOperationsView } from './components/InventoryOperationsView';
 import { NotificationBell } from './components/NotificationBell';
+import { ProcurementWorkspaceView } from './components/ProcurementWorkspaceView';
 import { ProductsStockView } from './components/ProductsStockView';
 import { UsersGovernanceView } from './components/UsersGovernanceView';
 import { AuthResponse, AuthUser, logoutUser } from './services/authApi';
@@ -13,7 +14,12 @@ const REFRESH_KEY = 'inventory_refresh_token';
 const USER_KEY = 'inventory_auth_user';
 
 // Available workspace views rendered inside the authenticated shell
-type WorkspaceTab = 'overview' | 'products' | 'operations' | 'governance';
+type WorkspaceTab =
+  | 'overview'
+  | 'products'
+  | 'procurement'
+  | 'operations'
+  | 'governance';
 
 // Navigation tab definition paired with allowed RBAC roles
 interface NavTabItem {
@@ -26,6 +32,11 @@ interface NavTabItem {
 const NAV_TABS: NavTabItem[] = [
   { id: 'overview', label: 'Overview', roles: ['SUPER_ADMIN', 'ADMIN', 'STAFF'] },
   { id: 'products', label: 'Products & Stock', roles: ['SUPER_ADMIN', 'ADMIN', 'STAFF'] },
+  {
+    id: 'procurement',
+    label: 'Suppliers & POs',
+    roles: ['SUPER_ADMIN', 'ADMIN', 'STAFF'],
+  },
   { id: 'operations', label: 'Inventory Operations', roles: ['SUPER_ADMIN', 'ADMIN'] },
   { id: 'governance', label: 'Users & Governance', roles: ['SUPER_ADMIN'] },
 ];
@@ -90,9 +101,9 @@ function getInitials(name: string): string {
 }
 
 /**
- * Root StockCore application shell managing authentication persistence, RBAC
- * tab visibility, top-level navigation, real-time notifications, and active
- * workspace views.
+- Root StockCore application shell managing authentication persistence, RBAC
+- tab visibility, top-level navigation, real-time notifications, and active
+- workspace views.
  */
 export default function App() {
   const [token, setToken] = useState<string>(() => readStorage(TOKEN_KEY));
@@ -259,6 +270,12 @@ export default function App() {
           <DashboardSummaryView token={token} onUnauthorized={handleLogout} />
         ) : currentTab === 'products' ? (
           <ProductsStockView
+            token={token}
+            role={normalizedRole}
+            onUnauthorized={handleLogout}
+          />
+        ) : currentTab === 'procurement' ? (
+          <ProcurementWorkspaceView
             token={token}
             role={normalizedRole}
             onUnauthorized={handleLogout}
